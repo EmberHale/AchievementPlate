@@ -27,16 +27,19 @@ public readonly record struct AchievementLookupResult(
 public sealed class AchievementService(IPluginLog log) : IDisposable
 {
     private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(1);
+    private static readonly TimeSpan UnavailableCacheDuration = TimeSpan.FromMinutes(5);
     private const int CachePruneThreshold = 200;
 
     private readonly IPluginLog log = log;
-    private readonly ConcurrentDictionary<string, (AchievementLookupResult Result, DateTimeOffset CachedAt)> scoreCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (AchievementLookupResult Result, DateTimeOffset ExpiresAt)> scoreCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<AchievementLookupResult>> inFlightLookups = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim clientInitLock = new(1, 1);
     private LodestoneClient? lodestoneClient;
+    private volatile bool disposed;
 
     public void Dispose()
     {
+        disposed = true;
         (lodestoneClient as IDisposable)?.Dispose();
         lodestoneClient = null;
         clientInitLock.Dispose();
@@ -44,19 +47,29 @@ public sealed class AchievementService(IPluginLog log) : IDisposable
 
     private async Task<LodestoneClient> GetOrCreateClientAsync()
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
+
         if (lodestoneClient != null)
             return lodestoneClient;
 
         await clientInitLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             lodestoneClient ??= await LodestoneClient.GetClientAsync().ConfigureAwait(false);
 
             return lodestoneClient;
         }
         finally
         {
-            clientInitLock.Release();
+            try
+            {
+                clientInitLock.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Service was disposed while initializing the client
+            }
         }
     }
 
@@ -66,7 +79,7 @@ public sealed class AchievementService(IPluginLog log) : IDisposable
         var cacheKey = $"{characterName}@{world}";
         if (scoreCache.TryGetValue(cacheKey, out var cached))
         {
-            if (now - cached.CachedAt < CacheDuration)
+            if (now < cached.ExpiresAt)
             {
                 log.Debug($"Cache hit for {characterName} ({world}): {cached.Result.Status} ({cached.Result.Points?.ToString() ?? "-"})");
                 return cached.Result;
@@ -112,7 +125,9 @@ public sealed class AchievementService(IPluginLog log) : IDisposable
             if (lodestoneCharacter?.Id == null)
             {
                 log.Debug($"Character not found on Lodestone: {characterName} ({world}).");
-                return new AchievementLookupResult(AchievementLookupStatus.Unavailable);
+                var unavailableResult = new AchievementLookupResult(AchievementLookupStatus.Unavailable);
+                CacheResult(cacheKey, unavailableResult, UnavailableCacheDuration);
+                return unavailableResult;
             }
 
             var achievementPage = await client.GetCharacterAchievement(lodestoneCharacter.Id).ConfigureAwait(false);
@@ -120,7 +135,9 @@ public sealed class AchievementService(IPluginLog log) : IDisposable
             if (achievementPage == null)
             {
                 log.Debug($"Character achievements page not found: {characterName} ({world}).");
-                return new AchievementLookupResult(AchievementLookupStatus.Unavailable);
+                var unavailableResult = new AchievementLookupResult(AchievementLookupStatus.Unavailable);
+                CacheResult(cacheKey, unavailableResult, UnavailableCacheDuration);
+                return unavailableResult;
             }
 
             int points;
@@ -177,11 +194,13 @@ public sealed class AchievementService(IPluginLog log) : IDisposable
         catch (HttpRequestException e)
         {
             log.Error($"Lodestone request failed for {characterName} ({world}): {e.Message}");
-            return new AchievementLookupResult(AchievementLookupStatus.Unavailable);
+            var unavailableResult = new AchievementLookupResult(AchievementLookupStatus.Unavailable);
+            CacheResult(cacheKey, unavailableResult, UnavailableCacheDuration);
+            return unavailableResult;
         }
     }
 
-    private void CacheResult(string key, AchievementLookupResult result)
+    private void CacheResult(string key, AchievementLookupResult result, TimeSpan? duration = null)
     {
         var now = DateTimeOffset.UtcNow;
         if (scoreCache.Count >= CachePruneThreshold)
@@ -189,14 +208,14 @@ public sealed class AchievementService(IPluginLog log) : IDisposable
             PruneExpiredEntries(now);
         }
 
-        scoreCache[key] = (result, now);
+        scoreCache[key] = (result, now + (duration ?? CacheDuration));
     }
 
     private void PruneExpiredEntries(DateTimeOffset now)
     {
         foreach (var kvp in scoreCache)
         {
-            if (now - kvp.Value.CachedAt >= CacheDuration)
+            if (now >= kvp.Value.ExpiresAt)
             {
                 scoreCache.TryRemove(kvp.Key, out _);
             }
