@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Version>1.0.0.0</Version>
+    <Author>EmberHale</Author>
+    <Name>Achievement Plate</Name>
+    <Punchline>Displays a player's Lodestone achievement score on their Adventurer Plate.</Punchline>
+    <Description>Automatically looks up a character's total achievement points from the Lodestone and displays them natively on their Adventurer Plate. Features: Native FFXIV styling that matches the Adventurer Plate's fonts, layout, and light/dark theme colors. Automatically adapts to flipped portrait layouts and HUD scaling.</Description>
+    <RepoUrl>https://github.com/EmberHale/AchievementPlate</RepoUrl>
+    <IconUrl>https://raw.githubusercontent.com/EmberHale/AchievementPlate/main/images/icon.png</IconUrl>
+    <Tags>achievements;adventurer plate;lodestone;ui;social</Tags>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NetStone" Version="1.4.1" />
+  </ItemGroup>
+</Project>
